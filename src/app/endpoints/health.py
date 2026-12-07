@@ -7,6 +7,7 @@ methods. For HEAD HTTP method, just the HTTP response code is used.
 
 from typing import Annotated
 
+import httpx
 from fastapi import APIRouter, Depends, Response, status
 from ogx_client import ApiException
 from opentelemetry import trace
@@ -16,6 +17,13 @@ from authentication.interface import AuthTuple
 from authorization.middleware import authorize
 from client.ogx import AsyncOgxClientHolder
 from configuration import configuration
+from constants import (
+    OKP_RAG_ID,
+    OKP_READINESS_TIMEOUT_SECONDS,
+    RH_SERVER_OKP_DEFAULT_URL,
+    SOLR_DEFAULT_VECTOR_STORE_ID,
+    SOLR_PROVIDER_ID,
+)
 from log import get_logger
 from models.api.responses.constants import UNAUTHORIZED_OPENAPI_EXAMPLES
 from models.api.responses.error import (
@@ -117,6 +125,37 @@ async def check_default_model_available() -> tuple[bool, str]:
     return await client_holder.check_model_available(expected_model_id)
 
 
+def is_okp_rag_configured() -> bool:
+    """Check whether either RAG retrieval strategy includes OKP."""
+    retrieval = configuration.rag.retrieval
+    return (
+        OKP_RAG_ID in retrieval.inline.sources or OKP_RAG_ID in retrieval.tool.sources
+    )
+
+
+async def get_okp_readiness_failure() -> str | None:
+    """Return the reason that the configured OKP Solr collection is not ready."""
+    if not is_okp_rag_configured():
+        return None
+
+    base_url = configuration.rag.okp.rhokp_url or RH_SERVER_OKP_DEFAULT_URL
+    readiness_url = (
+        f"{str(base_url).rstrip('/')}/solr/"
+        f"{SOLR_DEFAULT_VECTOR_STORE_ID}/admin/ping"
+    )
+    try:
+        async with httpx.AsyncClient(timeout=OKP_READINESS_TIMEOUT_SECONDS) as client:
+            result = await client.get(readiness_url)
+    except httpx.RequestError as exc:
+        logger.warning("OKP readiness check failed: %s", exc)
+        return f"OKP RAG readiness check failed: {exc}"
+
+    if result.status_code != status.HTTP_200_OK:
+        logger.warning("OKP readiness check returned HTTP %d", result.status_code)
+        return f"OKP RAG readiness check returned HTTP {result.status_code}"
+    return None
+
+
 @router.get("/readiness", responses=get_readiness_responses)
 @authorize(Action.INFO)
 async def readiness_probe_get_method(
@@ -128,7 +167,7 @@ async def readiness_probe_get_method(
 
     Returns comprehensive health information including overall service status,
     provider health, and functional impacts. The service is considered "ready" even
-    in degraded mode (returns 200), but reports reduced functionality.
+    in degraded mode (returns 200), including while the optional OKP RAG starts.
 
     ### Parameters:
     - response: The outgoing HTTP response (used by middleware).
@@ -137,8 +176,8 @@ async def readiness_probe_get_method(
     ### Raises:
     - HTTPException: with status 401 for unauthorized access.
     - HTTPException: with status 403 if permission is denied.
-    - HTTPException: with status 503 when service is unhealthy (providers down,
-      models unavailable) and degraded mode is not enabled.
+    - HTTPException: with status 503 when a required provider or default model
+      is unavailable and degraded mode is not enabled.
 
     ### Returns:
     - ReadinessResponse: Object with comprehensive health status including:
@@ -180,10 +219,16 @@ async def readiness_probe_get_method(
             p for p in provider_statuses if p.status == HealthStatus.ERROR.value
         ]
 
-        if unhealthy_providers:
+        required_unhealthy_providers = [
+            p
+            for p in unhealthy_providers
+            if not (is_okp_rag_configured() and p.provider_id == SOLR_PROVIDER_ID)
+        ]
+
+        if required_unhealthy_providers:
             # Check if this is a connection error (provider_id="unknown")
             is_connection_error = any(
-                p.provider_id == "unknown" for p in unhealthy_providers
+                p.provider_id == "unknown" for p in required_unhealthy_providers
             )
 
             if is_connection_error:
@@ -193,11 +238,12 @@ async def readiness_probe_get_method(
                     "Provider health checks unavailable",
                 ]
             else:
-                unhealthy_provider_names = [p.provider_id for p in unhealthy_providers]
-                reason = f"Providers not healthy: {', '.join(unhealthy_provider_names)}"
+                reason = "Providers not healthy: " + ", ".join(
+                    p.provider_id for p in required_unhealthy_providers
+                )
                 impacts = [
                     f"Provider {p.provider_id}: {p.message}"
-                    for p in unhealthy_providers
+                    for p in required_unhealthy_providers
                 ]
 
             response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
@@ -207,7 +253,9 @@ async def readiness_probe_get_method(
                 reason=reason,
                 overall_status=HealthStatus.UNHEALTHY,
                 impacts=impacts,
-                providers=unhealthy_providers if not is_connection_error else [],
+                providers=(
+                    required_unhealthy_providers if not is_connection_error else []
+                ),
             )
 
         # Check that the default model is registered in the model registry
@@ -221,6 +269,31 @@ async def readiness_probe_get_method(
                 overall_status=HealthStatus.UNHEALTHY,
                 impacts=["Default model not available in registry"],
                 providers=[],
+            )
+
+        okp_failure = await get_okp_readiness_failure()
+        okp_provider = next(
+            (p for p in unhealthy_providers if p.provider_id == SOLR_PROVIDER_ID),
+            None,
+        )
+        if is_okp_rag_configured() and (
+            okp_failure is not None or okp_provider is not None
+        ):
+            response.status_code = status.HTTP_200_OK
+            span.set_attribute("http.status_code", 200)
+            return ReadinessResponse(
+                ready=True,
+                reason="Inference is ready; OKP RAG is unavailable",
+                overall_status=HealthStatus.DEGRADED,
+                impacts=["OKP RAG functionality unavailable"],
+                providers=[
+                    ProviderHealthStatus(
+                        provider_id=SOLR_PROVIDER_ID,
+                        status=HealthStatus.ERROR.value,
+                        message=okp_failure
+                        or (okp_provider.message if okp_provider is not None else None),
+                    )
+                ],
             )
 
         # All healthy

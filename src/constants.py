@@ -269,6 +269,8 @@ DEFAULT_SCORE_MULTIPLIER: Final[float] = 1.0
 
 # Special RAG ID that activates the OKP provider when listed in rag.inline or rag.tool
 OKP_RAG_ID: Final[str] = "okp"
+# Maximum time spent probing the optional OKP Solr collection during readiness.
+OKP_READINESS_TIMEOUT_SECONDS: Final[float] = 2.0
 
 # OpenTelemetry anonymization configuration
 # Environment variable for HMAC secret used to anonymize sensitive trace data

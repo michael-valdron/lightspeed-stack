@@ -186,6 +186,7 @@ async def test_health_readiness(
         "app.endpoints.health.check_default_model_available"
     )
     mock_check_model.return_value = (True, "Default model is available")
+    mocker.patch("app.endpoints.health.is_okp_rag_configured", return_value=False)
 
     result = await readiness_probe_get_method(auth=test_auth, response=test_response)
 

@@ -1184,19 +1184,25 @@ The service provides health check endpoints that can be used for monitoring, loa
 
 ## Readiness Endpoint
 
-**Endpoint:** `GET /v1/readiness`
+**Endpoint:** `GET /readiness`
 
-The readiness endpoint checks if the service is ready to handle requests by verifying the health status of all configured LLM providers.
+The readiness endpoint checks provider health, default model availability, and
+the OKP Solr collection when OKP is configured for inline or tool RAG. The OKP
+check calls `/solr/portal-rag/admin/ping` at `rag.okp.rhokp_url` (or the default
+OKP URL) with a two-second timeout.
 
 **Response:**
-- **200 OK**: Service is ready - all providers are healthy
-- **503 Service Unavailable**: Service is not ready - one or more providers are unhealthy
+- **200 OK**: Service is ready. If only OKP RAG is unavailable, the body reports
+  `ready: true`, `overall_status: degraded`, and an OKP RAG impact.
+- **503 Service Unavailable**: A required provider or default model is unavailable.
 
 **Response Body:**
 ```json
 {
   "ready": true,
   "reason": "All providers are healthy",
+  "overall_status": "healthy",
+  "impacts": null,
   "providers": []
 }
 ```
@@ -1204,6 +1210,8 @@ The readiness endpoint checks if the service is ready to handle requests by veri
 **Response Fields:**
 - `ready` (boolean): Indicates if the service is ready to handle requests
 - `reason` (string): Human-readable explanation of the readiness state
+- `overall_status` (string): `healthy`, `degraded`, or `unhealthy`
+- `impacts` (array or null): Functional limitations when degraded or unhealthy
 - `providers` (array): List of unhealthy providers (empty when service is ready)
 
 ## Liveness Endpoint
