@@ -14,10 +14,12 @@ RAG source and configure Lightspeed Stack and OGX to use it. You will:
 When OKP is selected as an inline or tool RAG source, Lightspeed Stack probes
 the OKP Solr collection during `/readiness`. An OKP startup delay or failed
 probe is reported as HTTP 200 with `ready: true` and
-`overall_status: degraded`, so inference remains available. The response lists
-`OKP RAG functionality unavailable` in `impacts` and the failed OKP provider
-in `providers`. A required inference provider or default model failure still
-returns HTTP 503. Once OKP becomes ready, the next probe reports `healthy`.
+`overall_status: degraded`, so inference remains available. The `okp_solr`
+entry in `providers` reports `status: unavailable` when the service cannot be
+reached, or `status: not_ready` when it responds but the Solr collection or OGX
+provider is not ready. The response `reason` and `impacts` describe the same
+state. A required inference provider or default model failure still returns
+HTTP 503. Once OKP becomes ready, the next probe reports `healthy`.
 
 For general RAG concepts, BYOK vector stores, and manual OGX
 configuration, see the [RAG Configuration Guide](rag_guide.md).

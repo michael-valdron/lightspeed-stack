@@ -40,7 +40,8 @@ class ProviderHealthStatus(BaseModel):
 
     Attributes:
         provider_id: The ID of the provider.
-        status: The health status ('ok', 'unhealthy', 'not_implemented').
+        status: The health status. OKP uses 'unavailable' when unreachable and
+            'not_ready' when it responds but its collection or provider is not ready.
         message: Optional message about the health status.
     """
 
@@ -48,8 +49,12 @@ class ProviderHealthStatus(BaseModel):
         description="The ID of the provider",
     )
     status: str = Field(
-        description="The health status",
-        examples=["ok", "unhealthy", "not_implemented"],
+        description=(
+            "The provider health status. For OKP, unavailable means unreachable; "
+            "not_ready means the service responds but its collection or provider "
+            "is not ready."
+        ),
+        examples=["ok", "error", "not_implemented", "unavailable", "not_ready"],
     )
     message: Optional[str] = Field(
         None,

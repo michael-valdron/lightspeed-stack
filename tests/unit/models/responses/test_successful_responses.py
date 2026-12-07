@@ -483,7 +483,8 @@ class TestReadinessResponse:
         Asserts the returned mapping has description "Successful response", the
         `model` is ReadinessResponse, and `content["application/json"]`
         contains an "example". Also verifies the number of examples in
-        ReadinessResponse.model_json_schema() equals 2 (healthy and degraded).
+        ReadinessResponse.model_json_schema() equals 4 (healthy, general
+        degraded, OKP unavailable, and OKP not ready).
         """
         schema = ReadinessResponse.model_json_schema()
         model_examples = schema.get("examples", [])
@@ -494,8 +495,8 @@ class TestReadinessResponse:
         assert result["model"] == ReadinessResponse
         assert "example" in result["content"]["application/json"]
 
-        # Verify example count matches schema examples count (should be 2)
-        assert expected_count == 2
+        # Verify all documented readiness states have an example.
+        assert expected_count == 4
 
 
 class TestLivenessResponse:

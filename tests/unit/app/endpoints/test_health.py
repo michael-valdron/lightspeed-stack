@@ -11,6 +11,7 @@ from opentelemetry.sdk.trace.export.in_memory_span_exporter import (
 from pytest_mock import MockerFixture
 
 from app.endpoints.health import (
+    OkpReadinessFailure,
     check_default_model_available,
     get_okp_readiness_failure,
     get_providers_health_statuses,
@@ -165,10 +166,33 @@ async def test_readiness_probe_fails_when_model_not_available(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected_status", "expected_message"),
+    [
+        (
+            OkpReadinessFailure(
+                "unavailable", "OKP RAG service is unreachable: connection refused"
+            ),
+            "unavailable",
+            "OKP RAG service is unreachable: connection refused",
+        ),
+        (
+            OkpReadinessFailure(
+                "not_ready", "OKP RAG readiness check returned HTTP 503"
+            ),
+            "not_ready",
+            "OKP RAG readiness check returned HTTP 503",
+        ),
+        (None, "not_ready", "Solr is starting"),
+    ],
+)
 async def test_readiness_probe_degraded_when_configured_okp_is_unavailable(
     mocker: MockerFixture,
+    failure: OkpReadinessFailure | None,
+    expected_status: str,
+    expected_message: str,
 ) -> None:
-    """Keep inference ready when both OGX and the direct probe report OKP down."""
+    """Distinguish unreachable OKP from a responding but unready provider."""
     mock_authorization_resolvers(mocker)
     mocker.patch(
         "app.endpoints.health.DegradedModeTracker"
@@ -190,7 +214,7 @@ async def test_readiness_probe_degraded_when_configured_okp_is_unavailable(
     )
     mocker.patch(
         "app.endpoints.health.get_okp_readiness_failure",
-        return_value="OKP RAG readiness check returned HTTP 503",
+        return_value=failure,
     )
 
     mock_response = mocker.Mock()
@@ -200,9 +224,21 @@ async def test_readiness_probe_degraded_when_configured_okp_is_unavailable(
     assert mock_response.status_code == 200
     assert result.ready is True
     assert result.overall_status == HealthStatus.DEGRADED
-    assert result.impacts == ["OKP RAG functionality unavailable"]
+    assert result.reason == (
+        "Inference is ready; OKP RAG service is unavailable"
+        if expected_status == "unavailable"
+        else "Inference is ready; OKP RAG service is not ready"
+    )
+    assert result.impacts == [
+        (
+            "OKP RAG service unavailable"
+            if expected_status == "unavailable"
+            else "OKP RAG service not ready"
+        )
+    ]
     assert result.providers[0].provider_id == "okp_solr"
-    assert result.providers[0].message == "OKP RAG readiness check returned HTTP 503"
+    assert result.providers[0].status == expected_status
+    assert result.providers[0].message == expected_message
 
 
 @pytest.mark.asyncio
@@ -244,11 +280,18 @@ async def test_readiness_probe_keeps_other_provider_failure_unhealthy(
     ("status_code", "expected"),
     [
         (200, None),
-        (503, "OKP RAG readiness check returned HTTP 503"),
+        (
+            503,
+            OkpReadinessFailure(
+                "not_ready", "OKP RAG readiness check returned HTTP 503"
+            ),
+        ),
     ],
 )
 async def test_get_okp_readiness_probes_configured_solr(
-    mocker: MockerFixture, status_code: int, expected: str | None
+    mocker: MockerFixture,
+    status_code: int,
+    expected: OkpReadinessFailure | None,
 ) -> None:
     """Use the configured OKP URL and reflect its collection readiness response."""
     config = mocker.patch("app.endpoints.health.configuration")
@@ -272,6 +315,30 @@ async def test_get_okp_readiness_probes_configured_solr(
     assert result == expected
     assert requests == ["http://okp.example:8080/solr/portal-rag/admin/ping"]
     client_factory.assert_called_once_with(timeout=2.0)
+
+
+@pytest.mark.asyncio
+async def test_get_okp_readiness_failure_when_service_is_unreachable(
+    mocker: MockerFixture,
+) -> None:
+    """Classify a failed connection as unavailable without failing LCORE."""
+    config = mocker.patch("app.endpoints.health.configuration")
+    config.rag.retrieval.inline.sources = ["okp"]
+    config.rag.retrieval.tool.sources = []
+    config.rag.okp.rhokp_url = "http://okp.example:8080"
+
+    def connection_refused(request: httpx.Request) -> httpx.Response:
+        """Simulate an OKP service with no listener yet."""
+        raise httpx.ConnectError("connection refused", request=request)
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(connection_refused))
+    mocker.patch("app.endpoints.health.httpx.AsyncClient", return_value=client)
+
+    result = await get_okp_readiness_failure()
+
+    assert result == OkpReadinessFailure(
+        "unavailable", "OKP RAG service is unreachable: connection refused"
+    )
 
 
 @pytest.mark.asyncio

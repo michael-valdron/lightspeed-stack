@@ -5,7 +5,7 @@ requests. Note that these endpoints can be accessed using GET or HEAD HTTP
 methods. For HEAD HTTP method, just the HTTP response code is used.
 """
 
-from typing import Annotated
+from typing import Annotated, Literal, NamedTuple
 
 import httpx
 from fastapi import APIRouter, Depends, Response, status
@@ -46,6 +46,13 @@ from utils.types import Responses
 logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 router = APIRouter(tags=["health"])
+
+
+class OkpReadinessFailure(NamedTuple):
+    """State and detail for a configured OKP service that is not ready."""
+
+    status: Literal["unavailable", "not_ready"]
+    message: str
 
 
 get_readiness_responses: Responses = {
@@ -133,8 +140,8 @@ def is_okp_rag_configured() -> bool:
     )
 
 
-async def get_okp_readiness_failure() -> str | None:
-    """Return the reason that the configured OKP Solr collection is not ready."""
+async def get_okp_readiness_failure() -> OkpReadinessFailure | None:
+    """Distinguish an unreachable OKP service from a responding unready one."""
     if not is_okp_rag_configured():
         return None
 
@@ -148,11 +155,15 @@ async def get_okp_readiness_failure() -> str | None:
             result = await client.get(readiness_url)
     except httpx.RequestError as exc:
         logger.warning("OKP readiness check failed: %s", exc)
-        return f"OKP RAG readiness check failed: {exc}"
+        return OkpReadinessFailure(
+            "unavailable", f"OKP RAG service is unreachable: {exc}"
+        )
 
     if result.status_code != status.HTTP_200_OK:
         logger.warning("OKP readiness check returned HTTP %d", result.status_code)
-        return f"OKP RAG readiness check returned HTTP {result.status_code}"
+        return OkpReadinessFailure(
+            "not_ready", f"OKP RAG readiness check returned HTTP {result.status_code}"
+        )
     return None
 
 
@@ -276,22 +287,33 @@ async def readiness_probe_get_method(
             (p for p in unhealthy_providers if p.provider_id == SOLR_PROVIDER_ID),
             None,
         )
-        if is_okp_rag_configured() and (
-            okp_failure is not None or okp_provider is not None
-        ):
+        if okp_failure is None and okp_provider is not None:
+            okp_failure = OkpReadinessFailure(
+                "not_ready", okp_provider.message or "OKP RAG provider is not ready"
+            )
+        if is_okp_rag_configured() and okp_failure is not None:
             response.status_code = status.HTTP_200_OK
             span.set_attribute("http.status_code", 200)
             return ReadinessResponse(
                 ready=True,
-                reason="Inference is ready; OKP RAG is unavailable",
+                reason=(
+                    "Inference is ready; OKP RAG service is unavailable"
+                    if okp_failure.status == "unavailable"
+                    else "Inference is ready; OKP RAG service is not ready"
+                ),
                 overall_status=HealthStatus.DEGRADED,
-                impacts=["OKP RAG functionality unavailable"],
+                impacts=[
+                    (
+                        "OKP RAG service unavailable"
+                        if okp_failure.status == "unavailable"
+                        else "OKP RAG service not ready"
+                    )
+                ],
                 providers=[
                     ProviderHealthStatus(
                         provider_id=SOLR_PROVIDER_ID,
-                        status=HealthStatus.ERROR.value,
-                        message=okp_failure
-                        or (okp_provider.message if okp_provider is not None else None),
+                        status=okp_failure.status,
+                        message=okp_failure.message,
                     )
                 ],
             )

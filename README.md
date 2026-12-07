@@ -1192,8 +1192,11 @@ check calls `/solr/portal-rag/admin/ping` at `rag.okp.rhokp_url` (or the default
 OKP URL) with a two-second timeout.
 
 **Response:**
-- **200 OK**: Service is ready. If only OKP RAG is unavailable, the body reports
-  `ready: true`, `overall_status: degraded`, and an OKP RAG impact.
+- **200 OK**: Service is ready. If only OKP RAG is affected, the body reports
+  `ready: true` and `overall_status: degraded`. The OKP entry in `providers`
+  has `status: unavailable` when no readiness response can be obtained, or
+  `status: not_ready` when OKP responds but its collection or provider is not
+  ready. `reason` and `impacts` describe the same distinction.
 - **503 Service Unavailable**: A required provider or default model is unavailable.
 
 **Response Body:**
@@ -1213,6 +1216,19 @@ OKP URL) with a two-second timeout.
 - `overall_status` (string): `healthy`, `degraded`, or `unhealthy`
 - `impacts` (array or null): Functional limitations when degraded or unhealthy
 - `providers` (array): List of unhealthy providers (empty when service is ready)
+
+For example, while an OKP service is running but its Solr collection has not
+finished starting, readiness returns HTTP 200 with:
+
+```json
+{
+  "ready": true,
+  "reason": "Inference is ready; OKP RAG service is not ready",
+  "overall_status": "degraded",
+  "impacts": ["OKP RAG service not ready"],
+  "providers": [{"provider_id": "okp_solr", "status": "not_ready", "message": "OKP RAG readiness check returned HTTP 503"}]
+}
+```
 
 ## Liveness Endpoint
 

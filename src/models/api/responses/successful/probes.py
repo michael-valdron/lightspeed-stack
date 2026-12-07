@@ -118,6 +118,32 @@ class ReadinessResponse(AbstractSuccessfulResponse):
                     ],
                     "providers": [],
                 },
+                {
+                    "ready": True,
+                    "reason": "Inference is ready; OKP RAG service is unavailable",
+                    "overall_status": "degraded",
+                    "impacts": ["OKP RAG service unavailable"],
+                    "providers": [
+                        {
+                            "provider_id": "okp_solr",
+                            "status": "unavailable",
+                            "message": "OKP RAG service is unreachable",
+                        }
+                    ],
+                },
+                {
+                    "ready": True,
+                    "reason": "Inference is ready; OKP RAG service is not ready",
+                    "overall_status": "degraded",
+                    "impacts": ["OKP RAG service not ready"],
+                    "providers": [
+                        {
+                            "provider_id": "okp_solr",
+                            "status": "not_ready",
+                            "message": "OKP RAG readiness check returned HTTP 503",
+                        }
+                    ],
+                },
             ]
         }
     }
