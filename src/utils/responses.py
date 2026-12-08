@@ -122,6 +122,7 @@ from utils.mcp.mcp_headers import (
     strip_bearer_prefix,
 )
 from utils.model_list import parse_model_list_response
+from utils.okp_readiness import probe_okp_readiness
 from utils.otel_tracing import (
     SpanAttributes,
     SpanEvents,
@@ -295,6 +296,20 @@ async def prepare_tools(  # pylint: disable=too-many-arguments,too-many-position
         effective_ids = resolve_vector_store_ids(
             configuration.configuration.rag.retrieval.tool.sources, byok_stores
         )
+
+    if constants.SOLR_DEFAULT_VECTOR_STORE_ID in effective_ids:
+        okp_failure = await probe_okp_readiness(configuration.rag)
+        if okp_failure is not None:
+            effective_ids = [
+                store_id
+                for store_id in effective_ids
+                if store_id != constants.SOLR_DEFAULT_VECTOR_STORE_ID
+            ]
+            logger.info(
+                "Ignoring OKP RAG tool while the service is %s: %s",
+                okp_failure.status,
+                okp_failure.message,
+            )
 
     # Add RAG tools if vector stores are available
     rag_tools = get_rag_tools(effective_ids)

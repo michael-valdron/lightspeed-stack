@@ -20,6 +20,7 @@ from app.database import create_tables, initialize_database
 from app.endpoints.streaming_query import shutdown_background_topic_summary_tasks
 from authorization.azure_token_manager import AzureEntraIDManager
 from client.ogx import AsyncOgxClientHolder
+from client.ogx_library_patches import patch_optional_solr_index
 from configuration import configuration
 from log import get_logger
 from metrics import recording
@@ -29,6 +30,7 @@ from observability.profiling import initialize_pyroscope
 from observability.sentry import initialize_sentry
 from utils.degraded_mode import DegradedModeTracker
 from utils.ogx_version import check_ogx_version
+from utils.okp_readiness import is_okp_rag_configured
 
 logger = get_logger(__name__)
 
@@ -98,6 +100,8 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     initialize_pyroscope()
 
     ogx_config = configuration.configuration.ogx
+    if ogx_config.use_as_library_client and is_okp_rag_configured(configuration.rag):
+        patch_optional_solr_index()
     await AsyncOgxClientHolder().load(ogx_config)
     client: AsyncOgxClient = AsyncOgxClientHolder().get_client()
     logger.debug("OGX client initialized, trying to connect to OGX")

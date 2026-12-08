@@ -298,23 +298,29 @@ async def test_get_okp_readiness_probes_configured_solr(
     config.rag.retrieval.inline.sources = []
     config.rag.retrieval.tool.sources = ["okp"]
     config.rag.okp.rhokp_url = "http://okp.example:8080/"
-    requests: list[str] = []
+    requests: list[httpx.URL] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         """Capture the probe URL and emulate an OKP startup response."""
-        requests.append(str(request.url))
+        requests.append(request.url)
         return httpx.Response(status_code)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     client_factory = mocker.patch(
-        "app.endpoints.health.httpx.AsyncClient", return_value=client
+        "utils.okp_readiness.httpx.AsyncClient", return_value=client
     )
 
     result = await get_okp_readiness_failure()
 
     assert result == expected
-    assert requests == ["http://okp.example:8080/solr/portal-rag/admin/ping"]
-    client_factory.assert_called_once_with(timeout=2.0)
+    assert len(requests) == 1
+    assert requests[0].host == "okp.example"
+    assert requests[0].path == "/solr/portal-rag/select"
+    assert dict(requests[0].params) == {"q": "*:*", "rows": "0"}
+    assert client_factory.call_args.kwargs["timeout"] == 2.0
+    assert isinstance(
+        client_factory.call_args.kwargs["transport"], httpx.AsyncHTTPTransport
+    )
 
 
 @pytest.mark.asyncio
@@ -332,7 +338,7 @@ async def test_get_okp_readiness_failure_when_service_is_unreachable(
         raise httpx.ConnectError("connection refused", request=request)
 
     client = httpx.AsyncClient(transport=httpx.MockTransport(connection_refused))
-    mocker.patch("app.endpoints.health.httpx.AsyncClient", return_value=client)
+    mocker.patch("utils.okp_readiness.httpx.AsyncClient", return_value=client)
 
     result = await get_okp_readiness_failure()
 
@@ -349,7 +355,7 @@ async def test_get_okp_readiness_failure_skips_unconfigured_okp(
     config = mocker.patch("app.endpoints.health.configuration")
     config.rag.retrieval.inline.sources = []
     config.rag.retrieval.tool.sources = []
-    client = mocker.patch("app.endpoints.health.httpx.AsyncClient")
+    client = mocker.patch("utils.okp_readiness.httpx.AsyncClient")
 
     assert await get_okp_readiness_failure() is None
     client.assert_not_called()

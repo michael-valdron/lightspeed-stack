@@ -1188,8 +1188,11 @@ The service provides health check endpoints that can be used for monitoring, loa
 
 The readiness endpoint checks provider health, default model availability, and
 the OKP Solr collection when OKP is configured for inline or tool RAG. The OKP
-check calls `/solr/portal-rag/admin/ping` at `rag.okp.rhokp_url` (or the default
-OKP URL) with a two-second timeout.
+check calls `/solr/portal-rag/select?q=*:*&rows=0` at `rag.okp.rhokp_url`
+(or the default OKP URL) with a two-second timeout. In OGX library mode, an
+unreachable optional OKP collection no longer stops LCORE startup. LCORE
+omits the OKP search tool from requests while the collection is unavailable,
+and includes it again when a later probe succeeds.
 
 **Response:**
 - **200 OK**: Service is ready. If only OKP RAG is affected, the body reports

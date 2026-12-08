@@ -21,6 +21,14 @@ provider is not ready. The response `reason` and `impacts` describe the same
 state. A required inference provider or default model failure still returns
 HTTP 503. Once OKP becomes ready, the next probe reports `healthy`.
 
+With OGX in library mode, LCORE can start before OKP. The configured OKP
+vector store remains registered so it can be used later, but LCORE omits its
+search tool from requests while the collection is unavailable. Once OKP
+responds to the Solr collection query, subsequent requests include the tool
+without an LCORE restart. Set `rag.okp.rhokp_url` to the URL LCORE can use to
+reach OKP; `http://localhost:8080` only works when OKP shares that network
+namespace and port.
+
 For general RAG concepts, BYOK vector stores, and manual OGX
 configuration, see the [RAG Configuration Guide](rag_guide.md).
 

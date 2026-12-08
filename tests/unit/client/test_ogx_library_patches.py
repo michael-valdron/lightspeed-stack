@@ -1,14 +1,72 @@
 """Unit tests for the fixes applied to OGX when it runs in this process (LCORE-4782)."""
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import anyio
+import httpx
 import pytest
 from ogx.providers.utils.tools import mcp as ogx_mcp
 from pytest_mock import MockerFixture
 
 from client import ogx_library_patches as patches
+
+
+@pytest.fixture(name="fake_solr_index")
+def fake_solr_index_fixture(mocker: MockerFixture) -> type:
+    """Provide an importable Solr index with a controllable startup check."""
+
+    class FakeSolrIndex:
+        """Minimal Solr index for testing the optional startup patch."""
+
+        collection_name = "portal-rag"
+
+        async def initialize(self) -> None:
+            """Represent a successful Solr startup check by default."""
+
+    mocker.patch.object(
+        patches, "import_module", return_value=SimpleNamespace(SolrIndex=FakeSolrIndex)
+    )
+    mocker.patch.object(patches, "_shipped_solr_initialize", None)
+    return FakeSolrIndex
+
+
+@pytest.mark.asyncio
+async def test_optional_solr_patch_ignores_unavailable_collection(
+    mocker: MockerFixture, fake_solr_index: type
+) -> None:
+    """An unavailable optional collection must not abort OGX initialization."""
+
+    async def unavailable(_index: Any) -> None:
+        """Emulate the provider's wrapped connection error."""
+        raise RuntimeError("Solr unavailable") from httpx.ConnectError("refused")
+
+    mocker.patch.object(fake_solr_index, "initialize", unavailable)
+    patches.patch_optional_solr_index()
+    patches.patch_optional_solr_index()
+
+    await fake_solr_index().initialize()
+    assert (
+        fake_solr_index.initialize is patches._initialize_optional_solr_index
+    )  # pylint: disable=protected-access
+
+
+@pytest.mark.asyncio
+async def test_optional_solr_patch_preserves_configuration_errors(
+    mocker: MockerFixture, fake_solr_index: type
+) -> None:
+    """A non-network provider failure must still prevent startup."""
+
+    async def invalid_config(_index: Any) -> None:
+        """Emulate a provider configuration error."""
+        raise RuntimeError("Invalid Solr configuration") from ValueError("bad value")
+
+    mocker.patch.object(fake_solr_index, "initialize", invalid_config)
+    patches.patch_optional_solr_index()
+
+    with pytest.raises(RuntimeError, match="Invalid Solr configuration"):
+        await fake_solr_index().initialize()
 
 
 @pytest.fixture(autouse=True)

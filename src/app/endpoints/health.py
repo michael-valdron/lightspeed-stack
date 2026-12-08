@@ -5,9 +5,8 @@ requests. Note that these endpoints can be accessed using GET or HEAD HTTP
 methods. For HEAD HTTP method, just the HTTP response code is used.
 """
 
-from typing import Annotated, Literal, NamedTuple
+from typing import Annotated
 
-import httpx
 from fastapi import APIRouter, Depends, Response, status
 from ogx_client import ApiException
 from opentelemetry import trace
@@ -18,10 +17,6 @@ from authorization.middleware import authorize
 from client.ogx import AsyncOgxClientHolder
 from configuration import configuration
 from constants import (
-    OKP_RAG_ID,
-    OKP_READINESS_TIMEOUT_SECONDS,
-    RH_SERVER_OKP_DEFAULT_URL,
-    SOLR_DEFAULT_VECTOR_STORE_ID,
     SOLR_PROVIDER_ID,
 )
 from log import get_logger
@@ -41,18 +36,18 @@ from models.common import (
 )
 from models.config import Action
 from utils.degraded_mode import DegradedModeTracker
+from utils.okp_readiness import (
+    OkpReadinessFailure,
+    probe_okp_readiness,
+)
+from utils.okp_readiness import (
+    is_okp_rag_configured as is_okp_rag_selected,
+)
 from utils.types import Responses
 
 logger = get_logger(__name__)
 tracer = trace.get_tracer(__name__)
 router = APIRouter(tags=["health"])
-
-
-class OkpReadinessFailure(NamedTuple):
-    """State and detail for a configured OKP service that is not ready."""
-
-    status: Literal["unavailable", "not_ready"]
-    message: str
 
 
 get_readiness_responses: Responses = {
@@ -134,37 +129,14 @@ async def check_default_model_available() -> tuple[bool, str]:
 
 def is_okp_rag_configured() -> bool:
     """Check whether either RAG retrieval strategy includes OKP."""
-    retrieval = configuration.rag.retrieval
-    return (
-        OKP_RAG_ID in retrieval.inline.sources or OKP_RAG_ID in retrieval.tool.sources
-    )
+    return is_okp_rag_selected(configuration.rag)
 
 
 async def get_okp_readiness_failure() -> OkpReadinessFailure | None:
     """Distinguish an unreachable OKP service from a responding unready one."""
     if not is_okp_rag_configured():
         return None
-
-    base_url = configuration.rag.okp.rhokp_url or RH_SERVER_OKP_DEFAULT_URL
-    readiness_url = (
-        f"{str(base_url).rstrip('/')}/solr/"
-        f"{SOLR_DEFAULT_VECTOR_STORE_ID}/admin/ping"
-    )
-    try:
-        async with httpx.AsyncClient(timeout=OKP_READINESS_TIMEOUT_SECONDS) as client:
-            result = await client.get(readiness_url)
-    except httpx.RequestError as exc:
-        logger.warning("OKP readiness check failed: %s", exc)
-        return OkpReadinessFailure(
-            "unavailable", f"OKP RAG service is unreachable: {exc}"
-        )
-
-    if result.status_code != status.HTTP_200_OK:
-        logger.warning("OKP readiness check returned HTTP %d", result.status_code)
-        return OkpReadinessFailure(
-            "not_ready", f"OKP RAG readiness check returned HTTP {result.status_code}"
-        )
-    return None
+    return await probe_okp_readiness(configuration.rag)
 
 
 @router.get("/readiness", responses=get_readiness_responses)

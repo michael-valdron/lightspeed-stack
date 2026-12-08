@@ -1,4 +1,9 @@
-"""Fixes applied to OGX code when it runs inside this process (LCORE-4782).
+"""Fixes applied to OGX and optional providers when they run in this process.
+
+The OKP Solr provider verifies its collection while OGX initializes. An
+unreachable optional OKP otherwise aborts LCORE startup. The optional Solr
+patch tolerates only connection failures and transient HTTP responses during
+that initial check; queries can use the registered index once OKP recovers.
 
 In library mode OGX handles a request in the task of the endpoint that called
 it, so a fault in how OGX leaves its cancel scopes lands in that task.
@@ -26,9 +31,12 @@ service has the same fault on its own side; this module cannot reach it.
 """
 
 import inspect
+from collections.abc import Awaitable, Callable
+from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Final
 
+import httpx
 from ogx.providers.utils.tools import mcp as ogx_mcp
 from semver import Version
 
@@ -44,6 +52,44 @@ LAST_OGX_VERSION_CLOSING_SESSIONS_OLDEST_FIRST: Final[str] = "1.2.5"
 
 _OLDEST_FIRST_LOOP: Final[str] = "in list(self._sessions.items()):"
 _NEWEST_FIRST_MARK: Final[str] = "reversed("
+_SOLR_INDEX_MODULE: Final[str] = (
+    "lightspeed_stack_providers.providers.remote.solr_vector_io."
+    "solr_vector_io.src.solr_vector_io.solr"
+)
+_shipped_solr_initialize: Callable[[Any], Awaitable[None]] | None = None
+
+
+async def _initialize_optional_solr_index(index: Any) -> None:
+    """Let a missing optional OKP collection register for later recovery."""
+    if _shipped_solr_initialize is None:
+        raise RuntimeError("Original Solr initializer is missing")
+    try:
+        await _shipped_solr_initialize(index)
+    except RuntimeError as exc:
+        cause = exc.__cause__
+        if isinstance(cause, httpx.HTTPStatusError):
+            if cause.response.status_code != 404 and cause.response.status_code < 500:
+                raise
+        elif not isinstance(cause, httpx.RequestError):
+            raise
+        logger.warning(
+            "Optional OKP collection %s is not ready; LCORE will start without "
+            "using OKP until it responds: %s",
+            index.collection_name,
+            exc,
+        )
+
+
+def patch_optional_solr_index() -> None:
+    """Allow library-mode Solr registration before the optional OKP is ready."""
+    global _shipped_solr_initialize  # pylint: disable=global-statement
+    solr_module = import_module(_SOLR_INDEX_MODULE)
+    solr_index = solr_module.SolrIndex
+    if solr_index.initialize is _initialize_optional_solr_index:
+        return
+    _shipped_solr_initialize = solr_index.initialize
+    solr_index.initialize = _initialize_optional_solr_index
+    logger.info("Patched optional OKP Solr startup check for library mode")
 
 
 async def close_mcp_sessions_newest_first(

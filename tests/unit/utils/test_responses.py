@@ -75,6 +75,7 @@ from tests.unit.conftest import (
     make_openai_models_list_response,
     mock_async_ogx_client,
 )
+from utils.okp_readiness import OkpReadinessFailure
 from utils.otel_tracing import SpanAttributes, SpanEvents
 from utils.query import normalize_vertex_ai_model_id
 from utils.responses import (
@@ -1991,6 +1992,30 @@ class TestFilterToolsByAllowedEntries:
 
 class TestPrepareTools:
     """Tests for prepare_tools function."""
+
+    @pytest.mark.asyncio
+    async def test_optional_okp_tool_is_omitted_until_collection_recovers(
+        self, mocker: MockerFixture
+    ) -> None:
+        """Keep other RAG stores while an optional OKP is down, then restore OKP."""
+        mocker.patch("utils.responses.get_mcp_tools", return_value=None)
+        config = mocker.patch("utils.responses.configuration")
+        config.configuration.rag.byok.stores = []
+        config.configuration.rag.retrieval.tool.sources = ["okp", "other-store"]
+        config.rag.retrieval.tool.max_chunks = constants.DEFAULT_TOOL_RAG_MAX_CHUNKS
+        probe = mocker.patch(
+            "utils.responses.probe_okp_readiness",
+            return_value=OkpReadinessFailure("unavailable", "connection refused"),
+        )
+
+        unavailable_tools = await prepare_tools(None, False, "token")
+        assert unavailable_tools is not None
+        assert unavailable_tools[0].vector_store_ids == ["other-store"]
+
+        probe.return_value = None
+        recovered_tools = await prepare_tools(None, False, "token")
+        assert recovered_tools is not None
+        assert recovered_tools[0].vector_store_ids == ["portal-rag", "other-store"]
 
     @pytest.mark.asyncio
     async def test_prepare_tools_with_vector_store_ids(
