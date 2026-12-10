@@ -739,6 +739,41 @@ def translate_tools_vector_store_ids(
     return result
 
 
+async def filter_unavailable_okp_tools(tools: list[InputTool]) -> list[InputTool]:
+    """Remove OKP from explicit file search tools while its collection is down."""
+    if not any(
+        tool.type == "file_search"
+        and constants.SOLR_DEFAULT_VECTOR_STORE_ID in tool.vector_store_ids
+        for tool in tools
+    ):
+        return tools
+
+    okp_failure = await probe_okp_readiness(configuration.rag)
+    if okp_failure is None:
+        return tools
+
+    logger.info(
+        "Ignoring OKP RAG tool while the service is %s: %s",
+        okp_failure.status,
+        okp_failure.message,
+    )
+    filtered_tools: list[InputTool] = []
+    for tool in tools:
+        if tool.type != "file_search":
+            filtered_tools.append(tool)
+            continue
+        available_ids = [
+            store_id
+            for store_id in tool.vector_store_ids
+            if store_id != constants.SOLR_DEFAULT_VECTOR_STORE_ID
+        ]
+        if available_ids:
+            filtered_tools.append(
+                tool.model_copy(update={"vector_store_ids": available_ids})
+            )
+    return filtered_tools
+
+
 def get_rag_tools(vector_store_ids: list[str]) -> Optional[list[InputToolFileSearch]]:
     """Convert vector store IDs to tools format for Responses API.
 
@@ -1882,6 +1917,7 @@ async def _resolve_client_tools(
     # Translate user-facing rag_ids to OGX vector_store_ids in each file_search tool
     byok_stores = configuration.configuration.rag.byok.stores
     prepared_tools = translate_tools_vector_store_ids(tools, byok_stores)
+    prepared_tools = await filter_unavailable_okp_tools(prepared_tools)
     prepared_tools = apply_mcp_headers_to_explicit_tools(
         prepared_tools, token, mcp_headers, request_headers
     )
@@ -2021,6 +2057,7 @@ async def resolve_tool_choice(
         # Pass tools explicitly configured for this request
         byok_rags = configuration.configuration.rag.byok.stores
         prepared_tools = translate_tools_vector_store_ids(tools, byok_rags)
+        prepared_tools = await filter_unavailable_okp_tools(prepared_tools)
         prepared_tools = apply_mcp_headers_to_explicit_tools(
             prepared_tools, token, mcp_headers, request_headers
         )

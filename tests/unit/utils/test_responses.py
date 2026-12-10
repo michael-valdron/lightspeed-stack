@@ -1421,6 +1421,47 @@ class TestResolveToolChoice:
         )
 
     @pytest.mark.asyncio
+    async def test_explicit_okp_tool_is_removed_until_collection_recovers(
+        self, mocker: MockerFixture
+    ) -> None:
+        """Explicit OKP tools follow the same availability check as configured tools."""
+        config = mocker.patch("utils.responses.configuration")
+        config.configuration.rag.byok.stores = []
+        probe = mocker.patch(
+            "utils.responses.probe_okp_readiness",
+            return_value=OkpReadinessFailure("unavailable", "connection refused"),
+        )
+        tools = cast("list[InputTool]", [InputToolFileSearch(vector_store_ids=["okp"])])
+
+        assert await resolve_tool_choice(tools, None, "token") == (None, None)
+
+        probe.return_value = None
+        recovered, choice = await resolve_tool_choice(tools, None, "token")
+        assert recovered is not None
+        assert recovered[0].vector_store_ids == ["portal-rag"]
+        assert choice == ToolChoiceMode.auto
+
+    @pytest.mark.asyncio
+    async def test_explicit_okp_tool_keeps_other_stores_when_unavailable(
+        self, mocker: MockerFixture
+    ) -> None:
+        """Only the unavailable OKP store is removed from an explicit tool."""
+        config = mocker.patch("utils.responses.configuration")
+        config.configuration.rag.byok.stores = []
+        mocker.patch(
+            "utils.responses.probe_okp_readiness",
+            return_value=OkpReadinessFailure("not_ready", "HTTP 503"),
+        )
+        tools = cast(
+            "list[InputTool]",
+            [InputToolFileSearch(vector_store_ids=["okp", "other-store"])],
+        )
+
+        prepared, _choice = await resolve_tool_choice(tools, None, "token")
+        assert prepared is not None
+        assert prepared[0].vector_store_ids == ["other-store"]
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "tools_arg",
         [
@@ -4073,6 +4114,27 @@ class TestMergeTools:
 
 class TestResolveToolChoiceMerge:
     """Tests for resolve_client_tool_choice with server-tool merging."""
+
+    @pytest.mark.asyncio
+    async def test_merged_explicit_okp_tool_is_removed_when_unavailable(
+        self, mocker: MockerFixture
+    ) -> None:
+        """The merge route also excludes a client supplied unavailable OKP tool."""
+        config = mocker.patch("utils.responses.configuration")
+        config.configuration.rag.byok.stores = []
+        mocker.patch(
+            "utils.responses.probe_okp_readiness",
+            return_value=OkpReadinessFailure("unavailable", "connection refused"),
+        )
+        mocker.patch("utils.responses.prepare_tools", return_value=None)
+
+        tools, choice = await resolve_client_tool_choice(
+            tools=[InputToolFileSearch(vector_store_ids=["okp"])],
+            tool_choice=None,
+            token="tok",
+        )
+        assert tools is None
+        assert choice is None
 
     @pytest.mark.asyncio
     async def test_client_tools_without_merge_header(
